@@ -8,7 +8,7 @@
 ```
 A comprehensive Laravel backup package. Back up your database and files, store them anywhere, get notified, and restore with confidence.
 
-Capsule supports MySQL, PostgreSQL, and SQLite. It stores backups on any Laravel filesystem disk (local, S3, SFTP, FTP, DigitalOcean Spaces, etc.) and notifies you via Email, Slack, Discord, Microsoft Teams, or Google Chat.
+Capsule supports MySQL, PostgreSQL, and SQLite. It stores backups on any Laravel filesystem disk (local, S3, [Wasabi](docs/wasabi.md), SFTP, FTP, DigitalOcean Spaces, etc.) and notifies you via Email, Slack, Discord, Microsoft Teams, or Google Chat.
 
 > **Keep the recovery tool and secret.** `--encryption=capsule` produces a `.capsule.enc` file for local, incremental and streamed backups. Recovery needs a compatible Capsule installation and the original key or password. The [standalone decrypt command](#decrypt--disaster-recovery) works without Laravel or the backup catalog. Use `--encryption=zip` for an AES ZIP that other tools can open.
 
@@ -39,6 +39,7 @@ Capsule supports MySQL, PostgreSQL, and SQLite. It stores backups on any Laravel
 - [Programmatic API](#programmatic-api)
 - [Configuration](#configuration)
 - [Storage](#storage)
+- [Wasabi Object Storage](docs/wasabi.md)
 - [Database](#database)
 - [Files](#files)
 - [Retention](#retention)
@@ -701,6 +702,17 @@ Upload reliability:
 ],
 ```
 
+#### Wasabi Object Storage
+
+Use Laravel's S3 driver with the endpoint for your Wasabi bucket. Install the adapter in your application with `composer require league/flysystem-aws-s3-v3 "^3.0"`. Once you have [configured the Wasabi disk](docs/wasabi.md#configure-the-disk), choose it as the primary destination or add it to `additional_disks` for a second copy.
+
+```dotenv
+CAPSULE_DEFAULT_DISK=wasabi
+CAPSULE_BACKUP_PATH=production/backups
+```
+
+The [Wasabi guide](docs/wasabi.md) includes a London example, a recovery drill, and storage duration considerations for temporary streaming chunks.
+
 ### Database
 
 ```php
@@ -933,7 +945,7 @@ composer install
 composer test
 ```
 
-Tests use isolated temporary storage, actual ZIP archives, and SQLite databases. The recovery suite covers standard, streamed, and encrypted backup/restore round trips, plus failure-path regressions. No cloud credentials are required.
+Tests use isolated temporary storage, actual ZIP archives, and SQLite databases. The recovery suite covers standard, streamed, and encrypted backup/restore round trips, plus failure-path regressions. No cloud credentials are required. The [Wasabi integration suite](docs/wasabi.md#integration-tests) runs separately against a local S3 emulator in CI. Live Wasabi tests require explicit opt-in and a dedicated test bucket.
 
 The GitHub Actions workflow resolves and runs the complete suite for these combinations:
 
