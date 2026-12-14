@@ -40,7 +40,7 @@ $command->setDescription('Capsule required to decrypt .capsule.enc; result is a 
     ->setHelp(BackupDecryption::HELP)
     ->addArgument('source', InputArgument::REQUIRED, 'Local .capsule.enc backup file')
     ->addOption('output', null, InputOption::VALUE_REQUIRED, 'New local ZIP file to create (never overwritten)')
-    ->addOption('password-stdin', null, InputOption::VALUE_NONE, 'Read one password line from redirected standard input')
+    ->addOption('password-stdin', null, InputOption::VALUE_NONE, 'Read one password or full base64: key line from redirected standard input')
     ->addOption('format', null, InputOption::VALUE_REQUIRED, 'Output format (text|json)', 'text')
     ->setCode(static fn (InputInterface $input, OutputInterface $output): int => BackupDecryption::runConsole($input, $output));
 

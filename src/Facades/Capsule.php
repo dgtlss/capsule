@@ -37,10 +37,13 @@ class Capsule
                 config(['capsule.database.enabled' => false]);
             }
 
+            if (isset($options['encryption'])) {
+                config(['capsule.security.encryption_driver' => $options['encryption']]);
+            }
             $service = app(BackupService::class);
             $service->setTag($options['tag'] ?? ($policy['tag'] ?? ($options['policy'] ?? null)));
             $service->setIncremental((bool) ($options['incremental'] ?? config('capsule._policy_incremental', false)));
-            $service->setEncryption((bool) ($options['encrypt'] ?? false));
+            $service->setEncryption(isset($options['encryption']) || !empty($options['encrypt']));
             $service->setVerification((bool) ($options['verify'] ?? false));
             if (isset($options['compression_level'])) {
                 $service->setCompressionLevel((int) $options['compression_level']);

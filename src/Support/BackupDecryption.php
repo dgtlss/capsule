@@ -17,7 +17,7 @@ final class BackupDecryption
 {
     public const HELP = 'Capsule required to decrypt .capsule.enc; result is a normal ZIP. '
         . 'Decryption stages a private plaintext ZIP to disk and publishes only after authentication and checksum verification. '
-        . 'Keep the password and the Capsule package available for disaster recovery. '
+        . 'Keep the password or full base64: key and the Capsule package available for disaster recovery. '
         . 'Use the hidden password prompt, or --password-stdin with redirected input. '
         . 'Passwords are never read from arguments, environment variables, or application configuration.';
 

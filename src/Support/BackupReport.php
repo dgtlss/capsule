@@ -100,7 +100,7 @@ class BackupReport
 
         $rows[] = ['Storage', $report['storage_disk']];
         if (!empty($report['requires_capsule'])) {
-            $rows[] = ['Recovery', 'Capsule + password required to decrypt'];
+            $rows[] = ['Recovery', 'Capsule + password or key required to decrypt'];
         }
 
         if (isset($report['throughput'])) {

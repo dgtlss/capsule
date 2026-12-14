@@ -6,7 +6,10 @@ use Dgtlss\Capsule\Database\DatabaseDumper;
 use Dgtlss\Capsule\Database\DumpValidator;
 use Dgtlss\Capsule\Services\AuditLogger;
 use Dgtlss\Capsule\Models\BackupLog;
+use Dgtlss\Capsule\Security\BackupEncryption;
+use Dgtlss\Capsule\Security\EncryptedArchive;
 use Dgtlss\Capsule\Security\EncryptionPasswordVerifier;
+use Dgtlss\Capsule\Support\BackupDecryption;
 use Dgtlss\Capsule\Notifications\NotificationManager;
 use Dgtlss\Capsule\Storage\StorageManager;
 use Dgtlss\Capsule\Support\BackupContext;
@@ -34,6 +37,8 @@ class BackupService
     protected bool $parallel = false;
     protected int $compressionLevel = 1;
     protected bool $encryption = false;
+    private ?string $runDriver = null;
+    private ?string $runSecret = null;
     protected bool $verification = false;
     protected ?string $lastError = null;
     protected $outputCallback = null;
@@ -122,6 +127,7 @@ class BackupService
 
     public function run(bool $force = false): bool
     {
+        $this->stagingDirectory = null;
         $this->lastError = null;
         $this->lastRemotePath = null;
         $this->lastFileSize = null;
@@ -143,6 +149,11 @@ class BackupService
             Log::error('Backup failed: ' . $e->getMessage());
             return false;
         } finally {
+            if ($this->runSecret !== null && function_exists('sodium_memzero')) {
+                sodium_memzero($this->runSecret);
+            }
+            $this->runSecret = null;
+            $this->runDriver = null;
             if ($lock) {
                 $lock->release();
             }
@@ -182,7 +193,7 @@ class BackupService
         $context = new BackupContext('normal');
         $context->verbose = $this->verbose;
         $context->compressionLevel = $this->compressionLevel;
-        $context->encryption = $this->encryption || (bool) config('capsule.security.encrypt_backups', false);
+        $context->encryption = $this->encryptionEnabled();
         $context->verification = $this->verification;
         event(new BackupStarting($context));
 
@@ -221,15 +232,11 @@ class BackupService
         try {
             $this->log('Creating backup archive...');
             $localBackupPath = $this->createBackup($context);
-            $context->localArchivePath = $localBackupPath;
-            
-            $fileSize = filesize($localBackupPath);
-            
-            // Never publish a ZIP whose payload differs from its manifest.
+            $capsule = $this->runDriver === BackupEncryption::CAPSULE;
             $this->verifyBackup($localBackupPath);
-            $passwordHash = $this->encryptionEnabled() ? EncryptionPasswordVerifier::create(
-                config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD'),
-            ) : null;
+            $context->localArchivePath = $localBackupPath;
+            $fileSize = filesize($localBackupPath);
+            $passwordHash = $this->runSecret !== null ? EncryptionPasswordVerifier::create($this->runSecret) : null;
 
             $this->log("Uploading backup to storage (" . Helpers::formatBytes($fileSize) . ")...");
             $remotePath = $this->storageManager->store($localBackupPath);
@@ -248,10 +255,17 @@ class BackupService
                 'policy' => config('capsule._policy_name'),
                 'retention' => (array) config('capsule.retention', []),
                 'archive_sha256' => hash_file('sha256', $localBackupPath),
+                'archive_format' => $capsule ? EncryptedArchive::FORMAT : 'zip',
+                'requires_capsule' => $capsule,
+                'recovery_instruction' => $capsule ? EncryptedArchive::RECOVERY_INSTRUCTION : null,
                 'encryption_password_hash' => $passwordHash,
                 'backup_type' => $this->backupType,
                 'base_archive' => $this->baseArchive,
             ];
+            // Storage has verified the persisted object, and the catalog hash is complete.
+            if (unlink($localBackupPath)) {
+                unset($localBackupPath);
+            }
             $this->lastFileSize = $fileSize;
             if ($this->backupLogPersisted) {
                 try {
@@ -283,12 +297,6 @@ class BackupService
                         Log::warning('Failed to save backup snapshot', ['exception' => $e]);
                     }
                 }
-            }
-
-            // StorageManager has verified the persisted object; staging is never the destination.
-            unlink($localBackupPath);
-            if ($this->stagingDirectory) {
-                @rmdir($this->stagingDirectory);
             }
 
             // Run retention cleanup only if DB available
@@ -345,6 +353,13 @@ class BackupService
             }
 
             return false;
+        } finally {
+            if (isset($localBackupPath)) {
+                @unlink($localBackupPath);
+            }
+            if ($this->stagingDirectory !== null) {
+                @rmdir($this->stagingDirectory);
+            }
         }
     }
 
@@ -370,7 +385,7 @@ class BackupService
     protected function createBackup(BackupContext $context): string
     {
         $runId = now()->format('Y-m-d_H-i-s') . '_' . bin2hex(random_bytes(16));
-        $this->stagingDirectory = sys_get_temp_dir() . '/capsule-' . bin2hex(random_bytes(16));
+        $this->stagingDirectory = (realpath(sys_get_temp_dir()) ?: sys_get_temp_dir()) . '/capsule-' . bin2hex(random_bytes(16));
         if (!mkdir($this->stagingDirectory, 0700, true)) {
             throw new Exception('Cannot create a private backup staging directory.');
         }
@@ -389,7 +404,9 @@ class BackupService
             if (config('capsule.files.enabled')) {
                 event(new FilesCollectStarting($context));
                 $this->currentFileIndex = $this->incrementalService->buildCurrentIndex(true, $context);
-                $baseSnapshot = $this->incremental ? $this->incrementalService->getLatestFullSnapshot($this->encryptionEnabled()) : null;
+                $baseSnapshot = $this->incremental ? $this->incrementalService->getLatestFullSnapshot(
+                    $this->encryptionEnabled(), $this->runDriver, $this->runSecret
+                ) : null;
                 if ($baseSnapshot) {
                     $diff = $this->incrementalService->diff($this->currentFileIndex, $baseSnapshot);
                     $this->addSpecificFilesToBackup($zip, $this->incrementalService->getChangedFiles($diff));
@@ -421,6 +438,15 @@ class BackupService
                 throw new Exception('Failed to finalize ZIP archive.');
             }
             chmod($backupPath, 0600);
+            if ($this->runDriver === BackupEncryption::CAPSULE) {
+                $encryptedPath = $this->stagingDirectory . "/backup_{$runId}" . EncryptedArchive::EXTENSION;
+                (new EncryptedArchive($this->runSecret))->encryptFile($backupPath, $encryptedPath);
+                if (!@unlink($backupPath)) {
+                    @unlink($encryptedPath);
+                    throw new Exception('Cannot remove the staged plaintext archive.');
+                }
+                $backupPath = $encryptedPath;
+            }
             return $backupPath;
         } catch (\Throwable $e) {
             if (!$closed) {
@@ -429,7 +455,7 @@ class BackupService
             @unlink($backupPath);
             throw $e;
         } finally {
-            // This private directory contains only this run's database snapshots.
+            // Database snapshots are no longer needed once the ZIP is closed.
             foreach (glob($this->stagingDirectory . '/db_*') ?: [] as $temporary) {
                 @unlink($temporary);
             }
@@ -587,7 +613,7 @@ class BackupService
 
     protected function encryptionEnabled(): bool
     {
-        return $this->encryption || (bool) config('capsule.security.encrypt_backups', false);
+        return $this->runDriver !== null;
     }
 
     protected function applyCompressionAndEncryption(ZipArchive $zip, string $entryName): void
@@ -595,9 +621,8 @@ class BackupService
         if (!$zip->setCompressionName($entryName, ZipArchive::CM_DEFLATE, $this->compressionLevel)) {
             throw new Exception("Cannot compress archive entry: {$entryName}");
         }
-        if ($this->encryptionEnabled()) {
-            $password = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
-            if (!is_string($password) || $password === '' || str_contains($password, "\0") || !$zip->setPassword($password) ||
+        if ($this->runDriver === BackupEncryption::ZIP) {
+            if (!$zip->setPassword($this->runSecret) ||
                 !$zip->setEncryptionName($entryName, ZipArchive::EM_AES_256)) {
                 throw new Exception("Cannot encrypt archive entry: {$entryName}");
             }
@@ -645,14 +670,11 @@ class BackupService
 
     protected function validateConfiguration(): void
     {
-        if ($this->encryptionEnabled()) {
-            $password = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
-            if (!is_string($password) || $password === '') {
-                throw new Exception('Backup encryption requires a non-empty password.');
-            }
-            if (str_contains($password, "\0")) {
-                throw new Exception('Backup encryption passwords cannot contain NUL bytes.');
-            }
+        if ($this->encryption || (bool) config('capsule.security.encrypt_backups', false)) {
+            $this->runDriver = BackupEncryption::driver();
+            $this->runSecret = BackupEncryption::secret($this->runDriver);
+        }
+        if ($this->runDriver === BackupEncryption::ZIP) {
             if (!method_exists(ZipArchive::class, 'setEncryptionName') || !defined('ZipArchive::EM_AES_256') ||
                 (method_exists(ZipArchive::class, 'isEncryptionMethodSupported') && !ZipArchive::isEncryptionMethodSupported(ZipArchive::EM_AES_256, true))) {
                 throw new Exception('AES-256 ZIP encryption is not supported by this PHP/libzip installation.');
@@ -743,13 +765,22 @@ class BackupService
 
     protected function verifyBackup(string $backupPath): void
     {
+        if ($this->runDriver === BackupEncryption::CAPSULE) {
+            // Authenticate all frames and validate the inner ZIP before upload.
+            $verifiedZip = BackupDecryption::decryptToTemporaryFile($backupPath, $this->runSecret);
+            if (!@unlink($verifiedZip)) {
+                throw new Exception('Cannot remove the verified plaintext archive.');
+            }
+            return;
+        }
+
         $zip = new ZipArchive();
         if ($zip->open($backupPath, ZipArchive::CHECKCONS) !== true) {
             throw new Exception('Backup ZIP integrity check failed.');
         }
         try {
             if ($this->encryptionEnabled()) {
-                $zip->setPassword(config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD'));
+                $zip->setPassword($this->runSecret);
             }
             $manifest = json_decode($zip->getFromName('manifest.json') ?: '', true, 512, JSON_THROW_ON_ERROR);
             foreach ($manifest['entries'] as $entry) {

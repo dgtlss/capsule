@@ -10,6 +10,7 @@ use Dgtlss\Capsule\Models\BackupLog;
 use Dgtlss\Capsule\Notifications\NotificationManager;
 use Dgtlss\Capsule\Storage\StorageManager;
 use Dgtlss\Capsule\Security\EncryptedChunkCodec;
+use Dgtlss\Capsule\Security\BackupEncryption;
 use Dgtlss\Capsule\Security\EncryptedArchive;
 use Dgtlss\Capsule\Support\BackupContext;
 use Dgtlss\Capsule\Support\FileSelection;
@@ -174,14 +175,13 @@ class ChunkedBackupService
             // Validate encryption before creating any remote chunk or exposing plaintext.
             $this->validateConfiguration();
             if ($context->encryption) {
-                $this->runPassword = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
                 $this->chunkCodec = new EncryptedChunkCodec($this->runPassword);
                 $this->storageManager->setChunkCodec($this->chunkCodec);
                 $metadata['chunk_encryption'] = $this->chunkCodec->metadata();
                 $metadata['archive_encryption'] = EncryptedArchive::FORMAT;
                 $metadata['archive_format'] = EncryptedArchive::FORMAT;
                 $metadata['requires_capsule'] = true;
-                $metadata['recovery_instruction'] = 'Capsule and the backup password are required to decrypt this .capsule.enc backup.';
+                $metadata['recovery_instruction'] = EncryptedArchive::RECOVERY_INSTRUCTION;
                 $backupLog->metadata = $metadata;
             }
             if (config('capsule.database.enabled', true)) {
@@ -204,7 +204,7 @@ class ChunkedBackupService
             $this->lastArchiveMetadata = ['path' => $finalPath,
                 'archive_format' => $this->runPassword !== null ? EncryptedArchive::FORMAT : 'zip',
                 'requires_capsule' => $this->runPassword !== null,
-                'recovery_instruction' => $this->runPassword !== null ? 'Capsule and the backup password are required to decrypt this .capsule.enc backup.' : null];
+                'recovery_instruction' => $this->runPassword !== null ? EncryptedArchive::RECOVERY_INSTRUCTION : null];
             $context->remotePath = $finalPath;
             event(new BackupUploaded($context, $finalPath));
             $backupLog->completed_at = now();
@@ -270,10 +270,7 @@ class ChunkedBackupService
     protected function validateConfiguration(): void
     {
         if ($this->encryption || (bool) config('capsule.security.encrypt_backups', false)) {
-            EncryptedArchive::validatePassword(config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD') ?? '');
-            if (!extension_loaded('sodium')) {
-                throw new Exception('Encrypted streaming backups require the sodium extension.');
-            }
+            $this->runPassword = BackupEncryption::secret(BackupEncryption::driver(streaming: true));
         }
         $chunkSize = (int) config('capsule.chunked_backup.chunk_size', 10485760);
         if ($chunkSize < 1 || $chunkSize > 67108864) {

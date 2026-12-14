@@ -34,6 +34,15 @@ class BackupRestoreIntegrationTest extends TestCase
         $this->assertRecoveryRoundTrip(BackupService::class);
     }
 
+    public function test_local_capsule_backup_restores_files_and_live_sqlite_with_a_generated_key(): void
+    {
+        config([
+            'capsule.security.encrypt_backups' => true,
+            'capsule.security.encryption_key' => 'base64:' . base64_encode(random_bytes(32)),
+        ]);
+        $this->assertRecoveryRoundTrip(BackupService::class);
+    }
+
     public function test_encrypted_streamed_backup_restores_files_and_live_sqlite_with_the_password(): void
     {
         config(['capsule.security.encrypt_backups' => true, 'capsule.security.backup_password' => 'integration-test-password']);
@@ -124,8 +133,21 @@ class BackupRestoreIntegrationTest extends TestCase
         }
     }
 
-    public function test_generated_incremental_restores_changes_and_deletions_without_the_catalog(): void
+    public static function incrementalFormats(): array
     {
+        return ['plain' => [false], 'capsule' => [true]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('incrementalFormats')]
+    public function test_generated_incremental_restores_changes_and_deletions_without_the_catalog(bool $encrypted): void
+    {
+        if ($encrypted) {
+            config([
+                'capsule.security.encrypt_backups' => true,
+                'capsule.security.encryption_driver' => 'capsule',
+                'capsule.security.encryption_key' => 'base64:' . base64_encode(random_bytes(32)),
+            ]);
+        }
         $source = $this->testPath('incremental-source');
         mkdir($source, 0700, true);
         file_put_contents($source . '/unchanged.txt', 'keep');
@@ -155,6 +177,10 @@ class BackupRestoreIntegrationTest extends TestCase
         $this->assertNotSame($full->file_path, $incremental->file_path);
         $fullPath = Storage::disk('capsule-test')->path($full->file_path);
         $incrementalPath = Storage::disk('capsule-test')->path($incremental->file_path);
+        $this->assertSame('incremental', $incremental->metadata['backup_type']);
+        $this->assertSame(hash_file('sha256', $fullPath), $incremental->metadata['base_archive']['sha256']);
+        $this->assertSame($encrypted, EncryptedArchive::isEncryptedFile($fullPath));
+        $this->assertSame($encrypted, EncryptedArchive::isEncryptedFile($incrementalPath));
         Schema::rename('backup_logs', 'unavailable_backup_logs');
 
         try {
@@ -213,10 +239,12 @@ class BackupRestoreIntegrationTest extends TestCase
         $this->assertGreaterThan(0, filesize($archive));
         $decrypted = null;
         $isEnvelope = EncryptedArchive::isEncryptedFile($archive);
-        if ($serviceClass === ChunkedBackupService::class && config('capsule.security.encrypt_backups')) {
+        if (config('capsule.security.encrypt_backups') &&
+            ($serviceClass === ChunkedBackupService::class || config('capsule.security.encryption_key') !== null)) {
             $this->assertTrue($isEnvelope);
             $this->assertStringEndsWith(EncryptedArchive::EXTENSION, $archive);
-            $decrypted = BackupDecryption::decryptToTemporaryFile($archive, config('capsule.security.backup_password'));
+            $decrypted = BackupDecryption::decryptToTemporaryFile($archive,
+                config('capsule.security.encryption_key') ?? config('capsule.security.backup_password'));
         }
         $zip = new ZipArchive();
         $this->assertTrue($zip->open($decrypted ?? $archive));
