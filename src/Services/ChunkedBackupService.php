@@ -35,6 +35,7 @@ class ChunkedBackupService
     protected bool $verbose = false;
     protected bool $parallel = false;
     protected int $compressionLevel = 1;
+    private bool $running = false;
     protected bool $encryption = false;
     protected ?EncryptedChunkCodec $chunkCodec = null;
     protected ?string $runPassword = null;
@@ -120,9 +121,15 @@ class ChunkedBackupService
 
     public function run(bool $force = false): bool
     {
+        // A listener can call run() on this instance. Even a failed lock
+        // attempt would otherwise clear the active run's secrets in finally.
+        if ($this->running) {
+            return false;
+        }
         $this->lastError = null;
         $this->lastArchiveMetadata = null;
         $lock = null;
+        $this->running = true;
         try {
             if (!$force) {
                 $lock = Lock::acquire('capsule:backup');
@@ -144,6 +151,7 @@ class ChunkedBackupService
                 sodium_memzero($this->runPassword);
             }
             $this->runPassword = null;
+            $this->running = false;
             if ($lock) {
                 try { $lock->release(); } catch (\Throwable $e) { Log::warning('Could not release backup lock.', ['exception' => $e]); }
             }

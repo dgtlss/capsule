@@ -3,10 +3,12 @@
 namespace Dgtlss\Capsule\Tests\Feature;
 
 use Dgtlss\Capsule\CapsuleServiceProvider;
+use Dgtlss\Capsule\Events\BackupStarting;
 use Dgtlss\Capsule\Facades\Capsule;
 use Dgtlss\Capsule\Models\BackupLog;
 use Dgtlss\Capsule\Security\EncryptedArchive;
 use Dgtlss\Capsule\Services\BackupService;
+use Dgtlss\Capsule\Services\ChunkedBackupService;
 use Dgtlss\Capsule\Storage\StorageManager;
 use Dgtlss\Capsule\Tests\TestCase;
 use Illuminate\Support\Facades\Artisan;
@@ -114,6 +116,29 @@ class BackupEncryptionTest extends TestCase
         ]));
         $this->assertFileDoesNotExist($target . '/root-0/private.txt');
         $this->assertStringContainsString('authentication failed', Artisan::output());
+    }
+
+    #[DataProvider('modes')]
+    public function test_nested_run_cannot_clear_the_active_backup_secret(bool $stream): void
+    {
+        $key = 'base64:' . base64_encode(random_bytes(32));
+        config(['capsule.security.encryption_key' => $key]);
+        $service = app($stream ? ChunkedBackupService::class : BackupService::class);
+        $service->setEncryption(true);
+        $nested = null;
+        $debug = null;
+        $this->app['events']->listen(BackupStarting::class, function () use ($service, &$nested, &$debug) {
+            $debug = print_r($service, true);
+            $nested = $service->run();
+        });
+
+        $this->assertTrue($service->run(), $service->getLastError() ?? '');
+        $this->assertFalse($nested);
+        $backup = BackupLog::successful()->sole();
+        $this->assertStringEndsWith(EncryptedArchive::EXTENSION, $backup->file_path);
+        $this->assertTrue(EncryptedArchive::isEncryptedFile(Storage::disk('capsule-test')->path($backup->file_path)));
+        $this->assertFalse(str_contains($debug, $key), 'Debug output must omit backup secrets.');
+        $this->checkCatalog($backup);
     }
 
     public function test_password_archives_remain_readable_after_enabling_key_encryption(): void

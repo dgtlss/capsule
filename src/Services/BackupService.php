@@ -36,6 +36,7 @@ class BackupService
     protected bool $verbose = false;
     protected bool $parallel = false;
     protected int $compressionLevel = 1;
+    private bool $running = false;
     protected bool $encryption = false;
     private ?string $runDriver = null;
     private ?string $runSecret = null;
@@ -113,6 +114,11 @@ class BackupService
         $this->outputCallback = $callback;
     }
 
+    public function __debugInfo(): array
+    {
+        return ['running' => $this->running, 'encryption_driver' => $this->runDriver];
+    }
+
     public function getLastError(): ?string
     {
         return $this->lastError;
@@ -127,6 +133,11 @@ class BackupService
 
     public function run(bool $force = false): bool
     {
+        // A listener can call run() on this instance. Even a failed lock
+        // attempt would otherwise clear the active run's secrets in finally.
+        if ($this->running) {
+            return false;
+        }
         $this->stagingDirectory = null;
         $this->lastError = null;
         $this->lastRemotePath = null;
@@ -139,6 +150,7 @@ class BackupService
         $this->backupType = 'full';
         $this->baseSnapshotId = null;
         $lock = null;
+        $this->running = true;
         try {
             if (!$force && !($lock = Lock::acquire('capsule:backup'))) {
                 throw new Exception('Another backup or cleanup operation is already running.');
@@ -154,6 +166,7 @@ class BackupService
             }
             $this->runSecret = null;
             $this->runDriver = null;
+            $this->running = false;
             if ($lock) {
                 $lock->release();
             }
