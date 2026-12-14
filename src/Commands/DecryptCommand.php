@@ -13,7 +13,7 @@ class DecryptCommand extends Command
     protected $signature = 'capsule:decrypt
         {source : Local .capsule.enc backup file}
         {--output= : New local ZIP file to create (never overwritten)}
-        {--password-stdin : Read one password line from redirected standard input}
+        {--password-stdin : Read one password or full base64: key line from redirected standard input}
         {--format=text : Output format (text|json)}';
 
     protected $description = 'Decrypt a Capsule .capsule.enc backup into a verified, normal ZIP';

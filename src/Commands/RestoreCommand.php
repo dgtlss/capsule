@@ -175,7 +175,7 @@ class RestoreCommand extends Command
         if (!is_resource($input)) {
             throw new RuntimeException('Failed to open backup storage stream.');
         }
-        $temporary = tempnam(sys_get_temp_dir(), 'capsule_restore_');
+        $temporary = tempnam(realpath(sys_get_temp_dir()) ?: sys_get_temp_dir(), 'capsule_restore_');
         if ($temporary === false) {
             fclose($input);
             throw new RuntimeException('Failed to create archive staging file.');
@@ -207,8 +207,7 @@ class RestoreCommand extends Command
             throw new RuntimeException('Invalid, cyclic or excessively deep incremental archive chain.');
         }
         $this->seenArchives[$digest] = true;
-        $password = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
-        $archive = new RestoreArchive($path, $password, $expectedFormat ?? $this->archiveFormats[$path] ?? null, $this->maxManifestBytes);
+        $archive = RestoreArchive::fromConfiguration($path, $expectedFormat ?? $this->archiveFormats[$path] ?? null, $this->maxManifestBytes);
         $this->archives[] = $archive;
         $archive->verifyAndStage();
         foreach ($archive->warnings() as $warning) {

@@ -13,6 +13,7 @@ use Dgtlss\Capsule\Commands\ListCommand;
 use Dgtlss\Capsule\Commands\InspectCommand;
 use Dgtlss\Capsule\Commands\DownloadCommand;
 use Dgtlss\Capsule\Commands\DecryptCommand;
+use Dgtlss\Capsule\Commands\KeyGenerateCommand;
 use Dgtlss\Capsule\Commands\HealthCommand;
 use Dgtlss\Capsule\Commands\RestoreCommand;
 use Dgtlss\Capsule\Database\DatabaseDumper;
@@ -29,6 +30,15 @@ class CapsuleServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/capsule.php', 'capsule');
+        // Laravel merges only top-level keys. Older published security sections
+        // must pick up the new settings when the configuration cache is built.
+        if (!$this->app->configurationIsCached()) {
+            $config = $this->app->make('config');
+            $config->set('capsule.security', $config->get('capsule.security', []) + [
+                'encryption_driver' => env('CAPSULE_ENCRYPTION_DRIVER'),
+                'encryption_key' => env('CAPSULE_ENCRYPTION_KEY'),
+            ]);
+        }
 
         $this->app->bind(StorageManager::class);
         $this->app->bind(NotificationManager::class);
@@ -80,6 +90,7 @@ class CapsuleServiceProvider extends ServiceProvider
                 RestoreCommand::class,
                 DownloadCommand::class,
                 DecryptCommand::class,
+                KeyGenerateCommand::class,
                 VerifyScheduledCommand::class,
             ]);
         }

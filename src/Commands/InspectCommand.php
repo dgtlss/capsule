@@ -27,7 +27,7 @@ class InspectCommand extends Command
             if (!$disk->exists($log->file_path)) {
                 throw new \RuntimeException('Backup file not found in storage.');
             }
-            $temporary = tempnam(sys_get_temp_dir(), 'capsule_inspect_');
+            $temporary = tempnam(realpath(sys_get_temp_dir()) ?: sys_get_temp_dir(), 'capsule_inspect_');
             $input = $disk->readStream($log->file_path);
             $output = $temporary !== false ? fopen($temporary, 'wb') : false;
             if ($input === false || $output === false) {
@@ -49,9 +49,8 @@ class InspectCommand extends Command
                 || !hash_equals(strtolower($expectedHash), hash_file('sha256', $temporary)))) {
                 throw new \RuntimeException('Backup checksum differs from its recorded checksum.');
             }
-            $password = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
             $requiresCapsule = EncryptedArchive::isEncryptedFile($temporary);
-            $archive = new RestoreArchive($temporary, $password, RestoreArchive::formatExpectation($log->file_path, $log->metadata ?? []),
+            $archive = RestoreArchive::fromConfiguration($temporary, RestoreArchive::formatExpectation($log->file_path, $log->metadata ?? []),
                 RestoreArchive::manifestByteLimit(config('capsule.restore.max_manifest_bytes', RestoreArchive::MAX_MANIFEST_BYTES)));
             $archive->verifyOnly();
             $manifest = $archive->manifest();

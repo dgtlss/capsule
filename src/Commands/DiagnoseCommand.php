@@ -2,6 +2,7 @@
 
 namespace Dgtlss\Capsule\Commands;
 
+use Dgtlss\Capsule\Security\BackupEncryption;
 use Dgtlss\Capsule\Models\BackupLog;
 use Dgtlss\Capsule\Support\Helpers;
 use Illuminate\Console\Command;
@@ -415,12 +416,11 @@ class DiagnoseCommand extends Command
 
         $issues = [];
 
-        // Check if backup encryption is configured
-        $encryptionPassword = config('capsule.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
-        if ($encryptionPassword) {
-            if ($verbose) $this->info('  ✅ Backup encryption configured');
-        } else {
-            if ($verbose) $this->warn('  ⚠️  No backup encryption configured. Set CAPSULE_BACKUP_PASSWORD');
+        try {
+            BackupEncryption::secret(BackupEncryption::driver());
+            if ($verbose) $this->info('  ✅ Backup encryption credentials configured');
+        } catch (\InvalidArgumentException | \RuntimeException $error) {
+            if ($verbose) $this->warn('  ⚠️  ' . $error->getMessage());
             $issues[] = 'no_encryption';
         }
 

@@ -10,7 +10,7 @@ A comprehensive Laravel backup package. Back up your database and files, store t
 
 Capsule supports MySQL, PostgreSQL, and SQLite. It stores backups on any Laravel filesystem disk (local, S3, SFTP, FTP, DigitalOcean Spaces, etc.) and notifies you via Email, Slack, Discord, Microsoft Teams, or Google Chat.
 
-> **Recovery requirement for encrypted streaming:** `--no-local --encrypt` creates a `.capsule.enc` file, not a password-protected ZIP. **You need a compatible Capsule package and the backup password to decrypt it.** Keep a tested Capsule installation and its dependency lock with your recovery kit, and store the password separately. The [standalone decrypt command](#decrypt--disaster-recovery) works without your original Laravel application or backup catalog. Standard `--encrypt` still creates an AES-encrypted ZIP using local staging.
+> **Keep the recovery tool and secret.** `--encryption=capsule` produces a `.capsule.enc` file for local, incremental and streamed backups. Recovery needs a compatible Capsule installation and the original key or password. The [standalone decrypt command](#decrypt--disaster-recovery) works without Laravel or the backup catalog. Use `--encryption=zip` for an AES ZIP that other tools can open.
 
 ## Table of Contents
 
@@ -145,8 +145,11 @@ php artisan capsule:backup --policy=database-hourly
 # Stream ZIP output to storage (bounded buffers)
 php artisan capsule:backup --no-local
 
-# Encrypt a standard locally staged AES ZIP
-php artisan capsule:backup --encrypt
+# Encrypt a locally staged backup with Capsule
+php artisan capsule:backup --encryption=capsule
+
+# Create an interoperable AES ZIP
+php artisan capsule:backup --encryption=zip
 
 # Stream an encrypted .capsule.enc file (Capsule required to decrypt)
 php artisan capsule:backup --no-local --encrypt
@@ -180,7 +183,7 @@ php artisan capsule:restore 42
 php artisan capsule:restore --archive=/safe/backup.zip --target=/tmp/recovered
 php artisan capsule:restore --disk=s3 --path=backups/backup.zip --target=/tmp/recovered
 
-# Restore an encrypted stream with compatible Capsule and the configured password
+# Restore a Capsule archive with the configured key or password
 php artisan capsule:restore --archive=/safe/backup.capsule.enc --target=/tmp/recovered
 
 # Browse what's inside before restoring
@@ -211,7 +214,7 @@ php artisan capsule:restore --dry-run
 php artisan capsule:restore --force
 ```
 
-For `.capsule.enc`, restoration requires compatible Capsule and the password. It first authenticates and decrypts into a private temporary ZIP, then validates the full archive manifest, paths, and payload checksums before changing files or importing databases. This requires local space for the decrypted ZIP and restore staging; `--no-local` is a backup option, not a disk-free recovery guarantee. Temporary plaintext is removed on handled failures. Standard and legacy AES ZIPs remain readable through the existing restore path. Invalid paths, symlink destinations, unreadable encrypted entries, and failed database imports return a nonzero exit code. JSON mode requires `--force` for a restore that changes data.
+For `.capsule.enc`, restoration requires compatible Capsule and the original key or password. It first authenticates and decrypts into a private temporary ZIP, then validates the full archive manifest, paths, and payload checksums before changing files or importing databases. This requires local space for the decrypted ZIP and restore staging; `--no-local` is a backup option, not a disk-free recovery guarantee. Temporary plaintext is removed on handled failures. Standard and legacy AES ZIPs remain readable through the existing restore path. Invalid paths, symlink destinations, unreadable encrypted entries, and failed database imports return a nonzero exit code. JSON mode requires `--force` for a restore that changes data.
 
 Restoring over an existing file preserves its ordinary read/write/execute permissions, but strips set-id and sticky bits. New files use `0666 & ~umask` (normally `0644`); archive attributes do not grant execute or special permissions. Plaintext staging stays private until atomic publication. Ownership and ACLs are not restored from the archive. Recorded incremental case-only renames are supported on a probed case-sensitive target filesystem; simultaneous conflicting names still fail validation before destination changes.
 
@@ -267,6 +270,8 @@ vendor/bin/capsule-decrypt /safe/backup.capsule.enc --output=/private/recovered.
 php artisan capsule:decrypt /safe/backup.capsule.enc --output=/private/recovered.zip
 ```
 
+For a generated key, enter the **entire** `base64:` line at the password prompt or redirect the original key file into `--password-stdin`. Keep the prefix and final `=`.
+
 Both decrypt commands support `--format=json`. They take a single-line password of 1–4096 bytes only through a hidden terminal prompt or explicit `--password-stdin`; they do not use a password argument, environment variable, or application configuration. NUL, CR, and LF bytes are not allowed within the password; stdin removes the final line ending. Configure the password separately for ordinary Laravel backup/restore commands as described under [Encryption](#encryption).
 
 The output directory must exist and have enough space for a complete plaintext ZIP. The command authenticates the full stream, verifies the manifest, paths, and checksums, and only then publishes a new owner-only output file. It refuses to overwrite an existing destination or follow symlink paths. On handled errors, partial plaintext staging is removed; a power loss or forced process kill can leave private temporary files that must be cleaned up. Protect the recovered ZIP and remove it when finished.
@@ -274,7 +279,7 @@ The output directory must exist and have enough space for a complete plaintext Z
 For every disaster-recovery kit:
 
 1. Retain the backup, the compatible Capsule package/source version, this format documentation, and a working installation with its Composer dependency lock. A lockfile alone does not preserve dependency downloads for an offline recovery.
-2. Store the backup password separately and ensure it is available to the people authorized to recover. Capsule cannot recover a lost password.
+2. Store keys and passwords separately from backups and make them available to authorized recovery staff. Capsule cannot recover a lost secret.
 3. Retain any matching full base required by an incremental backup, including the original encrypted artifact. Its manifest checksum binds the original stored bytes; a decrypted copy is not a checksum-equivalent `--base-archive` replacement. Decrypting an incremental does not make it a complete backup by itself.
 4. Perform an isolated recovery drill without the original application or catalog: decrypt, inspect the recovered ZIP, then test file/database recovery in a safe environment. Repeat before upgrading Capsule or changing backup format or passwords.
 
@@ -421,12 +426,13 @@ php artisan capsule:backup --incremental
 
 If no compatible previous full backup exists, Capsule automatically runs a full backup instead. Each new incremental manifest records its base archive disk, object path, SHA-256 checksum, and deleted file paths. Historical schema 1 incrementals have weaker metadata; their [legacy recovery warnings and base requirements](#compatibility-with-older-backups) still apply. Restore verifies the base, applies its files, overlays changed files, then applies deletions. Retention protects bases required by retained incremental backups.
 
-An incremental base must use the same encryption mode and password. Changing either starts a new full base. Catalog records from before the password-compatibility check also start a new full base on their next incremental run; existing archives and snapshots remain available for recovery. Standard encrypted backups record a salted Argon2id password verifier in the catalog, using two passes and 64 MiB of native memory. Base selection checks that verifier without downloading the full base. Protect the catalog: the verifier permits offline password guesses, but contains neither the password nor an archive encryption key.
+An incremental base must match the encryption setting, archive format and secret. If no compatible full backup is available, Capsule creates one. Keep the original encrypted base even if you also keep a decrypted copy. Catalog records from before the password-compatibility check also start a new full base on their next incremental run; existing archives and snapshots remain available for recovery. Standard encrypted backups record a salted Argon2id password verifier in the catalog, using two passes and 64 MiB of native memory. Base selection checks that verifier without downloading the full base. Protect the catalog: the verifier permits offline password guesses, but contains neither the password nor an archive encryption key.
 
 For disaster recovery with downloaded archives, explicitly supply the matching base:
 
 ```bash
 php artisan capsule:restore --archive=/safe/incremental.zip --base-archive=/safe/full.zip --target=/tmp/recovered
+php artisan capsule:restore --archive=/safe/incremental.capsule.enc --base-archive=/safe/full.capsule.enc --target=/private/recovered
 ```
 
 Keep both original archives, including their encrypted `.capsule.enc` files when applicable. An incremental binds its base by the original object’s SHA-256; a standalone-decrypted copy has different bytes and is not a matching base replacement. A missing or mismatched base fails before restoration starts.
@@ -519,7 +525,7 @@ php artisan capsule:backup --no-local
 
 ZIP output and payloads use bounded streams; Capsule does not assemble a complete local ZIP or load the whole archive into memory. SQLite requires a consistent temporary on-disk database snapshot, which can be as large as the database. Budget temporary space for that snapshot and any filesystem adapter buffering. Chunk buffers accept 1 byte through 64 MiB (10 MiB by default); metadata grows with file/chunk count. Upload verification reads back stored objects to check their sizes and SHA-256 hashes, so allow for additional storage read traffic. If final publication fails, recovery chunk references remain in the failed backup log.
 
-> **Adding `--encrypt` changes the output to `.capsule.enc`, which requires compatible Capsule and the password to decrypt. It is not a standard encrypted ZIP.** The compressed ZIP is encrypted inside a native sodium secretstream container; filenames and the manifest are hidden. Temporary remote capture chunks are also authenticated and encrypted before upload. There is no plaintext fallback and no full-archive local spool for this backup path. Recovery still requires local plaintext staging. See [standalone disaster recovery](#decrypt--disaster-recovery) and [streaming encryption details](docs/streaming-encryption.md).
+> **Adding `--encrypt` changes the output to `.capsule.enc`, which requires compatible Capsule and the original key or password to decrypt. It is not a standard encrypted ZIP.** The compressed ZIP is encrypted inside a native sodium secretstream container; filenames and the manifest are hidden. Temporary remote capture chunks are also authenticated and encrypted before upload. There is no plaintext fallback and no full-archive local spool for this backup path. Recovery still requires local plaintext staging. See [standalone disaster recovery](#decrypt--disaster-recovery) and [streaming encryption details](docs/streaming-encryption.md).
 
 ```php
 'chunked_backup' => [
@@ -530,22 +536,43 @@ ZIP output and payloads use bounded streams; Capsule does not assemble a complet
 
 ### Encryption
 
-Choose the format with your recovery plan in mind:
+For new deployments, use **Capsule encryption with a dedicated random key**. Generate it once in a trusted environment. Choose a private directory outside your backup sources and storage destinations.
 
-- `php artisan capsule:backup --encrypt` creates a standard password-protected AES-256 ZIP using native `ZipArchive`/libzip and local archive staging. Manual extraction needs an AES-capable ZIP reader; member names and sizes remain visible.
-- `php artisan capsule:backup --no-local --encrypt` creates a compressed ZIP inside a version 1 `.capsule.enc` container using native sodium XChaCha20-Poly1305 secretstream and Argon2id13. **It requires a compatible Capsule package and the password to decrypt. Standard ZIP tools cannot open it directly.** Filenames, the manifest, and all ZIP contents are encrypted. Temporary remote capture chunks are encrypted too.
-
-For Laravel backup/restore commands, set the password through secret configuration:
-
-```env
-CAPSULE_BACKUP_PASSWORD=your-generated-high-entropy-password
+```bash
+php artisan capsule:key:generate --output=/secure/capsule.key
 ```
 
-Use a high-entropy generated password and keep it separately from the backups. The `.capsule.enc` password KDF uses a random salt, two Argon2id13 passes, and 64 MiB of native working memory per derivation. Chunk and final-archive keys are derived separately in sequence; PHP memory metrics may omit this native allocation. This does not change the legacy password derivation used by standard AES ZIPs. Missing passwords, unsupported encryption, or failed encryption calls abort the backup without downgrading to plaintext. Streaming passwords must contain 1–4096 bytes and no NUL, CR, or LF bytes. Capsule does not trim, truncate, or normalize them. Standard/legacy ZIP passwords keep their existing behavior, with NUL bytes rejected.
+The command creates a new owner-only file containing a single `base64:` line from 32 random bytes. It refuses to overwrite an existing file. With no options it prompts for a file path. Use `--show` only when standard output is secure. Generation leaves your application settings unchanged.
 
-The standalone and Artisan decrypt commands use a hidden prompt or explicit `--password-stdin` instead of the application's password configuration. They produce a verified **plaintext ZIP** and require local disk space. Keep the compatible Capsule package, working installation, and dependency lock as part of your [disaster-recovery kit](#decrypt--disaster-recovery), and test recovery before relying on it.
+Set these values in your secret configuration. Replace the placeholder with the **complete line** from the file, including `base64:` and padding. Keep an independent recovery copy. Never reuse Laravel's `APP_KEY`.
 
-Encryption does not hide final object size or the public format header. The application backup catalog remains plaintext and can contain paths, checksums, timing, and recovery metadata; protect the catalog, logs, and storage access. There is no master-key rotation or external key-management service. See the [format and operational details](docs/streaming-encryption.md).
+```dotenv
+CAPSULE_ENCRYPT_BACKUPS=true
+CAPSULE_ENCRYPTION_DRIVER=capsule
+CAPSULE_ENCRYPTION_KEY=base64:<replace-with-generated-value>
+```
+
+If you cache Laravel configuration, rebuild the cache after changing secrets and protect the cache file. The new settings map to `security.encryption_driver` and `security.encryption_key` in `config/capsule.php`. Older published configuration files inherit those settings from the environment.
+
+| Command option | Output and recovery |
+|---|---|
+| `--encryption=capsule` | Authenticated `.capsule.enc` with encrypted filenames and manifest. Requires Capsule and the original key or password. Supports local, incremental and streamed backups. |
+| `--encryption=zip` | AES-256 ZIP with visible filenames and sizes. Uses only `CAPSULE_BACKUP_PASSWORD` and needs an AES-capable ZIP reader. Requires local staging. |
+| `--encrypt` | Uses the configured driver. With no driver, streaming or a configured key selects Capsule. Password-only local backups retain AES ZIP. |
+
+Either explicit driver option enables encryption for that run and overrides the configured format. Encryption is off by default. Setting a credential or driver alone does not enable it. Missing credentials, malformed Capsule keys and unsupported combinations fail the backup before upload. `--incremental` requires local staging in either format.
+
+```bash
+php artisan capsule:backup --encryption=capsule
+php artisan capsule:backup --incremental --encryption=capsule
+php artisan capsule:backup --no-local --encryption=capsule
+```
+
+**Upgrading from passwords.** Keep `CAPSULE_BACKUP_PASSWORD` for existing archives. Without a key, Capsule uses that password for new encrypted archives. When both are configured, new Capsule archives use the key. Laravel restore, inspect and verify can still read old password-based Capsule archives and AES ZIPs. Changing the key does not re-encrypt old backups. Retain each previous key and supply the matching one during recovery. There is no automatic key rotation or external key-management service.
+
+**Storage and recovery.** Local Capsule backups stage a private plaintext ZIP, encrypt it, remove it, then decrypt and verify the encrypted file before upload. Budget space for the ZIP and ciphertext together, plus database staging. Streaming encrypts temporary remote chunks and avoids a complete local archive during backup. Recovery always needs private plaintext staging. The catalog remains readable and may contain paths and checksums.
+
+The v1 format uses sodium XChaCha20-Poly1305 secretstream and Argon2id13 with two passes and 64 MiB per derivation. A generated key is used in its printable form as the input to the same derivation as a password. Existing v1 recovery tools accept that line through the password prompt or `--password-stdin`. For password-based backups use a generated high-entropy password. AES ZIP uses a weaker password derivation. See [format and password limits](docs/streaming-encryption.md) and [disaster recovery](#decrypt--disaster-recovery).
 
 ### Programmatic API
 
@@ -556,6 +583,9 @@ use Dgtlss\Capsule\Facades\Capsule;
 
 // Run a backup
 $success = Capsule::backup();
+
+// Select Capsule encryption for this run using configured credentials
+$success = Capsule::backup(['encryption' => 'capsule']);
 
 // With options
 $success = Capsule::backup([

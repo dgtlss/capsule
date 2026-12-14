@@ -2,7 +2,9 @@
 
 namespace Dgtlss\Capsule\Support;
 
+use Dgtlss\Capsule\Security\BackupEncryption;
 use Dgtlss\Capsule\Security\EncryptedArchive;
+use Dgtlss\Capsule\Security\FirstFrameAuthenticationFailed;
 use RuntimeException;
 use SensitiveParameter;
 use Symfony\Component\String\UnicodeString;
@@ -54,6 +56,26 @@ class RestoreArchive
             $this->close();
             throw $error;
         }
+    }
+
+    /** Laravel recovery. Standalone recovery always uses its one explicit secret. */
+    public static function fromConfiguration(string $path, ?string $expectedFormat, int $maxManifestBytes): self
+    {
+        if (EncryptedArchive::isEncryptedFile($path) && ($key = BackupEncryption::key()) !== null) {
+            try {
+                return new self($path, $key, $expectedFormat, $maxManifestBytes);
+            } catch (FirstFrameAuthenticationFailed $failure) {
+                // Pre-key v1 archives have the same header. Never retry a damaged
+                // authenticated stream or accept a plaintext substitute on retry.
+                $password = BackupEncryption::password();
+                if ($password === null || $password === '' || $password === $key) {
+                    throw $failure;
+                }
+                return new self($path, $password, EncryptedArchive::FORMAT, $maxManifestBytes);
+            }
+        }
+
+        return new self($path, BackupEncryption::password(), $expectedFormat, $maxManifestBytes);
     }
 
     /** Validate explicit resource budgets without float conversion or overflow. */

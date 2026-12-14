@@ -8,6 +8,7 @@ use Dgtlss\Capsule\Services\ChunkedBackupService;
 use Dgtlss\Capsule\Services\PolicyRunner;
 use Dgtlss\Capsule\Services\SimulationService;
 use Dgtlss\Capsule\Support\BackupReport;
+use Dgtlss\Capsule\Security\BackupEncryption;
 use Dgtlss\Capsule\Security\EncryptedArchive;
 use Illuminate\Console\Command;
 
@@ -20,6 +21,7 @@ class BackupCommand extends Command
     {--parallel : Enable parallel processing for multiple databases}
     {--compress= : Compression level 1-9 (defaults to config)}
     {--encrypt : Encrypt backup archive}
+    {--encryption= : Encrypt with capsule or zip (zip requires local staging)}
     {--verify : Verify backup integrity after creation}
     {--db-only : Only backup database (skip files)}
     {--files-only : Only backup files (skip database)}
@@ -61,8 +63,16 @@ class BackupCommand extends Command
 
                 // Resolve dependencies after applying overrides: storage captures its disk at construction.
                 $useChunkedBackup = (bool) $this->option('no-local');
-                $encrypted = (bool) $this->option('encrypt') || (bool) config('capsule.security.encrypt_backups', false);
-                $requiresCapsule = $useChunkedBackup && $encrypted;
+                $driver = $this->option('encryption');
+                if ($driver === null && $this->input->hasParameterOption('--encryption')) {
+                    throw new \InvalidArgumentException('Specify --encryption=capsule or --encryption=zip.');
+                }
+                if ($driver !== null) {
+                    config(['capsule.security.encryption_driver' => $driver]);
+                }
+                $encrypt = $driver !== null || (bool) $this->option('encrypt');
+                $encrypted = $encrypt || (bool) config('capsule.security.encrypt_backups', false);
+                $requiresCapsule = $encrypted && BackupEncryption::driver($useChunkedBackup) === BackupEncryption::CAPSULE;
                 $incremental = (bool) ($this->option('incremental') || config('capsule._policy_incremental', false));
                 if ($useChunkedBackup && $incremental) {
                     throw new \InvalidArgumentException('Incremental backups require local archive creation; remove --no-local.');
@@ -73,7 +83,7 @@ class BackupCommand extends Command
                 $service->setParallel((bool) $this->option('parallel'));
                 $service->setTag($this->option('tag') ?? ($policy['tag'] ?? $this->option('policy')));
                 $service->setCompressionLevel((int) ($compress ?? config('capsule.backup.compression_level', 1)));
-                $service->setEncryption((bool) $this->option('encrypt'));
+                $service->setEncryption($encrypt);
                 $service->setVerification((bool) $this->option('verify'));
                 if ($service instanceof BackupService) {
                     $service->setIncremental($incremental);
@@ -84,7 +94,7 @@ class BackupCommand extends Command
                 if (!$json) {
                     $this->info($useChunkedBackup ? 'Starting streamed backup (no local archive)...' : 'Starting backup process...');
                     if ($requiresCapsule) {
-                        $this->warn('Capsule is required to decrypt this .capsule.enc backup. Keep a compatible Capsule copy and the password for recovery.');
+                        $this->warn('Capsule is required to decrypt this .capsule.enc backup. Keep a compatible Capsule copy and the key or password for recovery.');
                     }
                     if ($this->option('policy')) {
                         $this->info('Using policy: ' . $this->option('policy'));
@@ -99,7 +109,7 @@ class BackupCommand extends Command
                         'requires_capsule' => $requiresCapsule,
                         'encryption' => $encrypted ? ($requiresCapsule ? 'sodium-secretstream' : 'zip-aes256') : 'none'];
                     if ($requiresCapsule) {
-                        $payload['recovery_instruction'] = 'Capsule and the backup password are required to decrypt this .capsule.enc backup.';
+                        $payload['recovery_instruction'] = EncryptedArchive::RECOVERY_INSTRUCTION;
                     }
                     if ($service instanceof ChunkedBackupService && $service->getLastArchiveMetadata() !== null) {
                         $payload = array_merge($payload, $service->getLastArchiveMetadata());

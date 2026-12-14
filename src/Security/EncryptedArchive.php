@@ -38,6 +38,7 @@ final class EncryptedArchive
 {
     public const FORMAT = 'capsule-secretstream-v1';
     public const EXTENSION = '.capsule.enc';
+    public const RECOVERY_INSTRUCTION = 'Keep a compatible Capsule installation and the original key or password to decrypt this .capsule.enc backup.';
 
     private const MAGIC = "CAPSENC\0";
     private const HEADER_BYTES = 64;
@@ -183,6 +184,50 @@ final class EncryptedArchive
         }
     }
 
+    /** Seal one closed ZIP in a private staging directory without buffering it in memory. */
+    public function encryptFile(string $source, string $destination): void
+    {
+        $input = @fopen($source, 'rb');
+        if ($input === false) {
+            throw new RuntimeException('Cannot read the staged backup.');
+        }
+        $output = null;
+        $complete = false;
+        try {
+            $output = @fopen($destination, 'xb');
+            if ($output === false || !chmod($destination, 0600)) {
+                throw new RuntimeException('Cannot create the private encrypted archive.');
+            }
+            foreach ($this->encrypt(self::readFileChunks($input)) as $bytes) {
+                self::writeAll($output, $bytes);
+            }
+            if (!fflush($output)) {
+                throw new RuntimeException('Cannot flush the encrypted archive.');
+            }
+            $complete = true;
+        } finally {
+            fclose($input);
+            if (is_resource($output)) {
+                fclose($output);
+                if (!$complete) {
+                    @unlink($destination);
+                }
+            }
+            $this->close();
+        }
+    }
+
+    private static function readFileChunks($input): Generator
+    {
+        while (!feof($input)) {
+            $bytes = fread($input, self::FRAME_BYTES);
+            if ($bytes === false || ($bytes === '' && !feof($input))) {
+                throw new RuntimeException('Cannot read the staged backup.');
+            }
+            yield $bytes;
+        }
+    }
+
     /**
      * Decrypt into CALLER-OWNED PRIVATE STAGING, never a live restore target.
      *
@@ -223,6 +268,7 @@ final class EncryptedArchive
                 throw new RuntimeException('Could not initialize encrypted archive decryption.');
             }
             self::erase($key);
+            $firstFrame = true;
             $shortDataFrame = false;
 
             while (true) {
@@ -238,8 +284,10 @@ final class EncryptedArchive
                     throw new RuntimeException('Encrypted archive authentication failed: wrong password or damaged data.');
                 }
                 if ($result === false) {
-                    throw new RuntimeException('Encrypted archive authentication failed: wrong password or damaged data.');
+                    $message = 'Encrypted archive authentication failed: wrong password or damaged data.';
+                    throw $firstFrame ? new FirstFrameAuthenticationFailed($message) : new RuntimeException($message);
                 }
+                $firstFrame = false;
 
                 [$plaintext, $tag] = $result;
                 unset($result);
@@ -390,7 +438,7 @@ final class EncryptedArchive
         for ($offset = 0, $length = strlen($bytes); $offset < $length; $offset += $written) {
             $written = @fwrite($stream, substr($bytes, $offset));
             if ($written === false || $written === 0) {
-                throw new RuntimeException('Could not write decrypted archive to private staging.');
+                throw new RuntimeException('Could not write archive to private staging.');
             }
         }
     }

@@ -117,7 +117,7 @@ class IntegrityMonitor
             throw new \RuntimeException("Backup file not found on disk '{$diskName}': {$backup->file_path}");
         }
 
-        $tmpPath = tempnam(sys_get_temp_dir(), 'capsule_verify_');
+        $tmpPath = tempnam(realpath(sys_get_temp_dir()) ?: sys_get_temp_dir(), 'capsule_verify_');
         if ($tmpPath === false) {
             throw new \RuntimeException('Unable to create verification download file.');
         }
@@ -172,8 +172,7 @@ class IntegrityMonitor
 
     protected function verifyArchive(string $localPath, ?string $expectedFormat = null): array
     {
-        $password = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
-        $archive = new RestoreArchive($localPath, $password, $expectedFormat,
+        $archive = RestoreArchive::fromConfiguration($localPath, $expectedFormat,
             RestoreArchive::manifestByteLimit(config('capsule.restore.max_manifest_bytes', RestoreArchive::MAX_MANIFEST_BYTES)));
         try {
             $archive->verifyOnly();

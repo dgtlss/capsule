@@ -355,12 +355,16 @@ return [
     ],
 
     'security' => [
-        // Enable backup encryption (requires CAPSULE_BACKUP_PASSWORD).
-        // With --no-local this writes .capsule.enc: Capsule is REQUIRED to decrypt.
-        // Regular encrypted backups remain native AES ZIPs staged on local disk.
         'encrypt_backups' => env('CAPSULE_ENCRYPT_BACKUPS', false),
 
-        // Backup encryption password
+        // capsule (recommended) or zip (password only, local staging).
+        // Unset selects Capsule for streaming or a configured key, otherwise AES ZIP.
+        'encryption_driver' => env('CAPSULE_ENCRYPTION_DRIVER'),
+
+        // Full base64: line from capsule:key:generate. Keep separately for recovery.
+        'encryption_key' => env('CAPSULE_ENCRYPTION_KEY'),
+
+        // ZIP password and legacy Capsule secret when no key is configured.
         'backup_password' => env('CAPSULE_BACKUP_PASSWORD'),
 
 

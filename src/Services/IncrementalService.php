@@ -5,6 +5,8 @@ namespace Dgtlss\Capsule\Services;
 use Dgtlss\Capsule\Contracts\FileFilterInterface;
 use Dgtlss\Capsule\Models\BackupLog;
 use Dgtlss\Capsule\Models\BackupSnapshot;
+use Dgtlss\Capsule\Security\BackupEncryption;
+use Dgtlss\Capsule\Security\EncryptedArchive;
 use Dgtlss\Capsule\Security\EncryptionPasswordVerifier;
 use Dgtlss\Capsule\Support\BackupContext;
 use Dgtlss\Capsule\Support\FileSelection;
@@ -95,9 +97,18 @@ class IncrementalService
     /**
      * Find the latest full backup snapshot to use as a base.
      */
-    public function getLatestFullSnapshot(?bool $encrypted = null): ?BackupSnapshot
+    public function getLatestFullSnapshot(
+        ?bool $encrypted = null,
+        ?string $driver = null,
+        #[\SensitiveParameter] ?string $secret = null,
+    ): ?BackupSnapshot
     {
         $encrypted ??= (bool) config('capsule.security.encrypt_backups', false);
+        if ($encrypted) {
+            $driver ??= BackupEncryption::driver();
+            $secret ??= BackupEncryption::secret($driver);
+        }
+        $format = $driver === BackupEncryption::CAPSULE ? EncryptedArchive::FORMAT : 'zip';
         // Historical indexes can each be large. Check bounded batches of metadata
         // first, and only load the index for the base that will actually be used.
         $snapshots = BackupSnapshot::select(['id', 'backup_log_id'])
@@ -111,6 +122,7 @@ class IncrementalService
                 ($metadata['storage']['backup_path'] ?? null) !== config('capsule.backup_path', 'backups') ||
                 ($metadata['policy'] ?? null) !== config('capsule._policy_name') ||
                 empty($metadata['archive_sha256']) ||
+                ($metadata['archive_format'] ?? 'zip') !== $format ||
                 !array_key_exists('encryption_password_hash', $metadata) ||
                 ($metadata['encryption_password_hash'] !== null) !== $encrypted) {
                 continue;
@@ -118,7 +130,7 @@ class IncrementalService
             if (!\Illuminate\Support\Facades\Storage::disk($metadata['storage']['disk'])->exists($snapshot->backupLog->file_path)) {
                 continue;
             }
-            if ($encrypted && !$this->matchesEncryptionPassword($metadata['encryption_password_hash'])) {
+            if ($encrypted && !EncryptionPasswordVerifier::verify($metadata['encryption_password_hash'], $secret)) {
                 continue;
             }
             $base = BackupSnapshot::find($snapshot->id);
@@ -129,15 +141,6 @@ class IncrementalService
             return $base;
         }
         return null;
-    }
-
-    protected function matchesEncryptionPassword(mixed $hash): bool
-    {
-        $password = config('capsule.security.backup_password') ?? env('CAPSULE_BACKUP_PASSWORD');
-        if (!is_string($hash) || !is_string($password) || $password === '') {
-            return false;
-        }
-        return EncryptionPasswordVerifier::verify($hash, $password);
     }
 
     /**
