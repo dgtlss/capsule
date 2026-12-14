@@ -42,3 +42,9 @@ jobs:
       - name: Report archive and crypto runtime versions
         run: php --ri zip && php --ri sodium
       - run: composer test
+      - name: Test Wasabi storage against a local S3 server
+        if: matrix.laravel == '13.*' && matrix.php == '8.4'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/capsule-s3"
+          "$RUNNER_TEMP/capsule-s3/bin/python" -m pip install 'moto[server]==5.2.7'
+          "$RUNNER_TEMP/capsule-s3/bin/python" tests/Integration/run-wasabi.py
