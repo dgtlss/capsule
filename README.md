@@ -960,6 +960,24 @@ Live MySQL/PostgreSQL recovery and real cloud adapters still require deployment-
 
 The independent security review of these encryption/recovery changes is **incomplete**. A format-dispatch issue identified during review was fixed with focused regression coverage, but that does not establish completion of the review. Complete a manual security review before merge or release; neither these tests nor the partial review are a professional cryptographic audit.
 
+### Codex Cloud Setup
+
+Use a Debian/Ubuntu environment with PHP 8.2 or newer (PHP 8.3 or newer for Laravel 13). Set the install script to:
+
+```bash
+bash .codex/setup.sh
+```
+
+The script installs PHP extensions, Composer, SQLite, and MySQL/PostgreSQL clients, checks AES ZIP and sodium encryption support, and resolves development dependencies. This library ignores `composer.lock`, so dependency refreshes resolve the current branch rather than reuse another branch's lock. For legacy environments with a maintenance script, use `bash .codex/maintenance.sh`.
+
+No application server, database server, or secrets are required for the test suite. Validate setup with:
+
+```bash
+composer test
+```
+
+Allow package-manager network access, plus `packagist.org`, `repo.packagist.org`, and `api.github.com` for Composer metadata and downloads. See the [Codex cloud environment guide](https://learn.chatgpt.com/docs/environments/cloud-environments) for configuration and publishing. The `.codex` scripts must be available on the repository branch used by the environment.
+
 ---
 
 ## License
