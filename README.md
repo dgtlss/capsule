@@ -756,7 +756,8 @@ Set `connections` to an array to back up multiple databases:
 
 ```php
 'retention' => [
-    'days' => 30,               // Delete backups older than this
+    'days' => 30,               // Default age limit in days
+    'disk_days' => [],          // Overrides by Laravel filesystem disk name
     'count' => 10,              // Protect latest N from age-based pruning
     'max_storage_mb' => null,   // Optional storage budget
     'min_keep' => 3,            // Never drop below this count
@@ -765,6 +766,28 @@ Set `connections` to an array to back up multiple databases:
 ```
 
 Age pruning protects the newest `count` backups; it is not a maximum archive count. An explicit `capsule:cleanup --days=...` bypasses that count protection. Budget pruning may exceed it, but both `min_keep` and bases required by retained incrementals remain protected. Failed storage deletions keep their catalog records for retry. Policies and original storage destinations are respected throughout cleanup.
+
+#### Retention per disk
+
+For a daily backup to S3 with a copy on Wasabi, set these keys in `config/capsule.php`. Setting `count` to zero lets the seven-day limit take effect even with fewer than ten newer backups.
+
+```php
+'default_disk' => 's3',
+'additional_disks' => ['wasabi'],
+'retention' => [
+    'days' => 30,
+    'disk_days' => ['s3' => 7, 'wasabi' => 30],
+    'count' => 0,
+    'min_keep' => 3,
+    'cleanup_enabled' => true,
+],
+```
+
+After seven days, cleanup removes the S3 copy and points the backup record at Wasabi for restores. After 30 days, cleanup removes the final copy and its record. Disks omitted from `disk_days` use `days`. The newest three backups and required incremental bases remain protected in this example. A storage budget can still prune whole backups earlier.
+
+Cleanup uses the newest successful backup's saved retention settings for each policy, original disk and backup path. Older configurations without `disk_days` fall back to the configured disk overrides.
+
+Preview the affected backups with `php artisan capsule:cleanup --dry-run --detailed`. An explicit `--days` overrides every disk's age limit.
 
 Backup and cleanup share a cache lock. Set `capsule.lock.timeout_seconds` longer than the longest expected backup or cleanup operation: the lease is not renewed automatically. `--force` intentionally bypasses this coordination and can overlap an active operation; avoid it in routine scheduled runs.
 

@@ -29,11 +29,14 @@ class RetentionService
         $all = BackupLog::orderByDesc('created_at')->orderByDesc('id')->get();
         $successful = $all->where('status', 'success')->keyBy('id');
         $selected = $successful->filter(fn (BackupLog $backup) => $this->selected($backup, $options));
+        $groups = $selected->groupBy(fn (BackupLog $backup) => $this->backupScopeKey($backup));
         $parents = $this->dependencies($all);
         $candidates = [];
         $minimumKeep = [];
+        $partial = [];
+        $now = now();
 
-        foreach ($selected->groupBy(fn (BackupLog $backup) => $this->scopeKey($this->scope($backup))) as $group) {
+        foreach ($groups as $group) {
             $rules = $this->rules($group->first());
             $days = max(0, (int) ($options['days'] ?? ($rules['days'] ?? 30)));
             $count = array_key_exists('days', $options) && $options['days'] !== null ? 0 : max(0, (int) ($rules['count'] ?? 10));
@@ -41,7 +44,18 @@ class RetentionService
             $keep = max($count, $minKeep);
             $remaining = $group->count();
             $bytes = (int) $group->sum('file_size');
-            $cutoff = now()->subDays($days);
+            $diskDays = isset($options['days']) ? [] : ($rules['disk_days'] ?? config('capsule.retention.disk_days', []));
+            if (!is_array($diskDays)) {
+                throw new \InvalidArgumentException('Retention disk_days must be a map of disk names to days.');
+            }
+            $cutoffs = [];
+            foreach ($diskDays as $disk => $period) {
+                if ((!is_int($period) && !is_string($period)) || !ctype_digit((string) $period)) {
+                    throw new \InvalidArgumentException("Retention days for {$disk} must be a nonnegative integer.");
+                }
+                $cutoffs[$disk] = $now->copy()->subDays((int) $period);
+            }
+            $cutoff = $now->copy()->subDays($days);
             $budget = max(0, (int) ($rules['max_storage_mb'] ?? 0)) * 1024 * 1024;
             $newest = $group->values();
             foreach ($newest->take($minKeep) as $backup) {
@@ -49,11 +63,25 @@ class RetentionService
             }
 
             foreach ($newest as $index => $backup) {
-                if ($index >= $keep && $backup->created_at->lt($cutoff)) {
-                    $candidates[$backup->id] = $backup;
-                    $remaining--;
-                    $bytes -= (int) $backup->file_size;
+                if ($index < $keep) {
+                    continue;
                 }
+                try {
+                    $disks = $this->archiveDisks($backup);
+                } catch (\Throwable $e) {
+                    $result['errors'][] = "Backup #{$backup->id}: {$e->getMessage()}";
+                    continue;
+                }
+                $expired = array_filter($disks, fn ($disk) => $backup->created_at->lt($cutoffs[$disk] ?? $cutoff));
+                if (count($expired) < count($disks)) {
+                    if ($expired) {
+                        $partial[$backup->id] = $expired;
+                    }
+                    continue;
+                }
+                $candidates[$backup->id] = $backup;
+                $remaining--;
+                $bytes -= (int) $backup->file_size;
             }
             // Plan budget pruning against the same projected set, including in dry runs.
             foreach ($newest->reverse() as $backup) {
@@ -101,7 +129,7 @@ class RetentionService
         foreach (array_keys($candidates) as $id) {
             unset($projected[$id]);
         }
-        foreach ($selected->groupBy(fn (BackupLog $backup) => $this->scopeKey($this->scope($backup))) as $group) {
+        foreach ($groups as $group) {
             $rules = $this->rules($group->first());
             $budget = max(0, (int) ($rules['max_storage_mb'] ?? 0)) * 1024 * 1024;
             if ($budget <= 0) {
@@ -127,6 +155,8 @@ class RetentionService
             } while ($changed && $bytes > $budget);
         }
 
+        // Budget pruning can supersede a partial age-based deletion.
+        $partial = array_diff_key($partial, $candidates);
         $remainingIds = array_fill_keys($all->modelKeys(), true);
         // Delete children first. A failed child deletion must also preserve its base records/files.
         while ($candidates !== []) {
@@ -154,6 +184,25 @@ class RetentionService
             }
         }
 
+        // A retained incremental can reference its base on a specific disk.
+        foreach ($partial as $id => $expired) {
+            if ($this->hasDependent($id, $parents, $remainingIds)) {
+                continue;
+            }
+            $backup = $successful->get($id);
+            try {
+                if (empty($options['dry_run'])) {
+                    $this->pruneCopies($backup, $expired);
+                }
+                $result['count']++;
+                $result['size'] += (int) $backup->file_size * count($expired);
+                $action = !empty($options['dry_run']) ? 'Would delete' : 'Deleted';
+                $this->report($options, "{$action} backup #{$id} on " . implode(', ', $expired));
+            } catch (\Throwable $e) {
+                $result['errors'][] = "Backup #{$id}: {$e->getMessage()}";
+            }
+        }
+
         if (!empty($options['storage'])) {
             $this->cleanupOrphans($all, $options, $result);
         }
@@ -176,10 +225,18 @@ class RetentionService
         return json_encode([$scope['policy'] ?? null, $scope['disk'], trim($scope['backup_path'], '/')]);
     }
 
+    private function backupScopeKey(BackupLog $backup): string
+    {
+        $scope = $this->scope($backup);
+        // Keep promoted replicas in their original policy's automatic cleanup scope.
+        $scope['disk'] = $backup->metadata['storage']['original_disk'] ?? $scope['disk'];
+        return $this->scopeKey($scope);
+    }
+
     private function selected(BackupLog $backup, array $options): bool
     {
         $scope = $this->scope($backup);
-        if (isset($options['scope']) && $this->scopeKey($scope) !== $this->scopeKey($options['scope'])) {
+        if (isset($options['scope']) && $this->backupScopeKey($backup) !== $this->scopeKey($options['scope'])) {
             return false;
         }
         return !isset($options['policy']) || $scope['policy'] === $options['policy'];
@@ -221,13 +278,39 @@ class RetentionService
                 throw new \RuntimeException("Storage refused to delete recovery chunk {$chunk}; backup record preserved.");
             }
         }
-        foreach ($this->archiveDisks($backup) as $diskName) {
+        $this->deleteCopies($backup, $this->archiveDisks($backup), $path);
+        if (!$backup->delete()) {
+            throw new \RuntimeException('Could not delete the backup record.');
+        }
+    }
+
+    private function pruneCopies(BackupLog $backup, array $expired): void
+    {
+        $path = $this->path($backup);
+        $remaining = array_values(array_diff($this->archiveDisks($backup), $expired));
+        $primary = array_shift($remaining);
+        if ($path === null || !Storage::disk($primary)->exists($path)) {
+            throw new \RuntimeException("Cannot confirm retained archive on {$primary}.");
+        }
+
+        $metadata = $backup->metadata;
+        $metadata['storage']['original_disk'] ??= $this->scope($backup)['disk'];
+        $metadata['storage']['disk'] = $primary;
+        $metadata['storage']['additional_disks'] = $remaining;
+        // Delete the active primary last so a failed replica deletion leaves it usable.
+        $this->deleteCopies($backup, array_reverse($expired), $path);
+        $backup->metadata = $metadata;
+        if (!$backup->save()) {
+            throw new \RuntimeException('Could not update the backup record.');
+        }
+    }
+
+    private function deleteCopies(BackupLog $backup, array $disks, ?string $path): void
+    {
+        foreach ($disks as $diskName) {
             if ($path !== null && !$this->referencedElsewhere($backup, $path, $diskName) && !Storage::disk($diskName)->delete($path)) {
                 throw new \RuntimeException("Storage refused to delete {$diskName}:{$path}; backup record preserved.");
             }
-        }
-        if (!$backup->delete()) {
-            throw new \RuntimeException('Could not delete the backup record.');
         }
     }
 
@@ -297,7 +380,9 @@ class RetentionService
             try {
                 $path = $this->path($backup);
                 if ($path !== null) {
-                    $archives[$this->scope($backup)['disk'] . ':' . $path] = $backup->id;
+                    foreach ($this->archiveDisks($backup) as $disk) {
+                        $archives[$disk . ':' . $path][] = $backup->id;
+                    }
                 }
             } catch (\Throwable $e) {
                 // The unsafe record will fail deletion rather than blocking all other retention.
@@ -307,8 +392,7 @@ class RetentionService
             $metadata = $backup->metadata ?? [];
             $base = $metadata['base_archive'] ?? ($metadata['snapshot']['base_archive'] ?? null);
             if (is_array($base) && isset($base['disk'], $base['path'])) {
-                $id = $archives[$base['disk'] . ':' . $base['path']] ?? null;
-                if ($id !== null) {
+                foreach ($archives[$base['disk'] . ':' . $base['path']] ?? [] as $id) {
                     $parents[$backup->id][] = $id;
                 }
             }

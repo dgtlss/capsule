@@ -167,15 +167,17 @@ return [
     | Backup Retention
     |--------------------------------------------------------------------------
     |
-    | Configure how long backups should be kept. Backups older than the
-    | specified number of days will be automatically deleted. You can
-    | also set a maximum number of backups to keep regardless of age.
+    | Set the default age limit and optional overrides per filesystem disk.
+    | Count and minimum protections apply before age-based deletion.
     |
     */
 
     'retention' => [
         // Delete backups older than this many days (can be overridden via CAPSULE_RETENTION_DAYS env var)
         'days' => env('CAPSULE_RETENTION_DAYS', 30),
+
+        // Override days for primary or additional disks, e.g. ['s3' => 7, 'wasabi' => 30]
+        'disk_days' => [],
 
         // Protect this many newest successes from age-based pruning (not a hard maximum)
         'count' => 10,

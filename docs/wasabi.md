@@ -67,6 +67,8 @@ To keep another disk as primary, set `CAPSULE_DEFAULT_DISK` to that disk's name 
 'additional_disks' => ['wasabi'],
 ```
 
+For seven days on S3 and 30 days on Wasabi, set `retention.disk_days` to `['s3' => 7, 'wasabi' => 30]`. When the primary copy expires, Capsule updates the catalog to use the remaining copy. See [retention per disk](../README.md#retention-per-disk) for the daily backup example and count protections.
+
 Capsule writes the same object path to both disks and verifies each copy. A failed replica fails the backup. Catalog-based verification and restore use the recorded primary disk. To recover a full backup from Wasabi without the primary or catalog, supply its exact object path.
 
 ```bash
